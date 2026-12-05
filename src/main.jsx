@@ -306,6 +306,26 @@ return <SimpleModal title={hasSaved?'지출 상세·수정':'소비 입력'} onC
 <style>{`.expense-quick-form .field{margin-bottom:10px;gap:5px}.expense-quick-form .field input,.expense-quick-form .field select{min-height:44px;padding-top:9px;padding-bottom:9px}.expense-quick-actions{display:flex;gap:10px;margin-top:14px}.expense-quick-actions .primary{flex:1;justify-content:center}.expense-quick-actions .danger{flex:0 0 auto;justify-content:center}`}</style>
 </SimpleModal>}
 function PlanModal({data,onClose,onSave,onDelete,remaining}){const [draft,setDraft]=useState({...data});const update=(k,v)=>setDraft(p=>({...p,[k]:v}));const options=Object.values(categories[draft.category]||{}).flat();const isExisting=Boolean(data.name);return <SimpleModal title={isExisting?'지출 계획 수정':'새 지출 계획'} onClose={onClose}><label className="field">사거나 지출해야 할 것<input value={draft.name} onChange={e=>update('name',e.target.value)} placeholder="예: 운동화, 강의 등록" /></label><label className="field">대분류<select value={draft.category} onChange={e=>setDraft(p=>({...p,category:e.target.value,subcategory:''}))}>{names.map(c=><option key={c}>{c}</option>)}</select></label><label className="field">소분류 (선택)<select value={draft.subcategory||''} onChange={e=>update('subcategory',e.target.value)}><option value="">선택 안 함</option>{options.map(c=><option key={c}>{c}</option>)}</select></label><label className="field">예상 지출 금액<input type="number" inputMode="numeric" value={draft.amount} onChange={e=>update('amount',e.target.value)} placeholder="예상 금액" /></label><label className="field">누가 지출할까?<select value={draft.payer} onChange={e=>update('payer',e.target.value)}>{['나','엄마','아빠','동생','남친','친구'].map(x=><option key={x}>{x}</option>)}</select></label><label className="field">예정일<input type="date" value={draft.date} onChange={e=>update('date',e.target.value)} /></label><label className="field">구매·참고 링크 (선택)<input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" value={draft.url||''} onChange={e=>update('url',e.target.value)} placeholder="https://example.com/product" /></label><div className="plan-preview"><div className="spread"><span>해당 월 {draft.category} 예산 잔액</span><strong>{won(remaining(draft.category,draft.date))}</strong></div>{draft.payer==='나'?<div className="spread"><span>계획대로 지출하면</span><strong>{won(remaining(draft.category,draft.date)-Number(draft.amount||0))}</strong></div>:<p className="muted small">다른 사람에게 부탁할 예정이라 내 예산에서 차감하지 않아.</p>}</div><button className="primary full" onClick={()=>onSave(draft)}><Check size={16}/> 계획 저장</button>{isExisting&&<><button className="secondary full" onClick={()=>update('status',draft.status==='done'?'planned':'done')}>{draft.status==='done'?'예정으로 변경':'완료 상태로 변경'} (저장 시 반영)</button><button className="danger full" onClick={()=>onDelete(draft.id)}><Trash2 size={15}/> 계획 삭제</button></>}</SimpleModal>}
+// Account-scoped durable draft. Never silently replace a changed server version.
+function draftDB(userId, value){
+ return new Promise((resolve,reject)=>{
+  const req=indexedDB.open('spend-flow-safety',1);
+  req.onupgradeneeded=()=>req.result.createObjectStore('drafts');
+  req.onerror=()=>reject(req.error);
+  req.onsuccess=()=>{const db=req.result;const tx=db.transaction('drafts',value===undefined?'readonly':'readwrite');const store=tx.objectStore('drafts');const q=value===undefined?store.get(userId):store.put(value,userId);let result;q.onsuccess=()=>{result=q.result};tx.oncomplete=()=>{db.close();resolve(result)};tx.onerror=tx.onabort=()=>{db.close();reject(tx.error||Error('local storage failed'))}};
+ });
+}
+function downloadSpend(data){
+ const a=document.createElement('a');const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.href=url;a.download='spend-flow-all-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);
+}
+function validSpend(data){return data&&typeof data==='object'&&Array.isArray(data.expenses)&&Array.isArray(data.fixed)&&data.income&&data.saving&&data.insurance;}
+function BackupPanel({userId,current,onRestore,status,close}){
+ const [rows,setRows]=useState([]),[msg,setMsg]=useState(''),[busy,setBusy]=useState(false);
+ const refresh=async()=>{setBusy(true);const {data,error}=await supabase.from('spend_flow_backups').select('id,created_at,source_updated_at').eq('user_id',userId).order('created_at',{ascending:false}).limit(50);setRows(data||[]);setMsg(error?error.message:'');setBusy(false)};
+ useEffect(()=>{refresh()},[]);
+ const restore=async row=>{if(!window.confirm('전체 장르를 이 백업 시점으로 복원할까? 현재 데이터도 먼저 파일로 보관해 줘.'))return;setBusy(true);try{const {data,error}=await supabase.from('spend_flow_backups').select('payload').eq('user_id',userId).eq('id',row.id).single();if(error)throw error;if(!validSpend(data.payload))throw Error('전체 장르 백업 형식 확인 필요');await onRestore(data.payload);close()}catch(e){setMsg(e.message)}finally{setBusy(false)}};
+ return <SimpleModal title="전체 장르 백업" onClose={close}><p>SPEND · INCOME · SAVING · INSURANCE</p><p>{status}</p><button className="secondary full" onClick={()=>downloadSpend(current)}>전체 JSON 내보내기 (파일/iCloud)</button><label className="secondary full">전체 JSON 복원<input type="file" accept=".json,application/json" onChange={async e=>{try{const data=JSON.parse(await e.target.files[0].text());if(!validSpend(data))throw Error('전체 장르 백업 파일이 아니야.');if(window.confirm('현재 전체 장르를 이 파일로 교체할까?')){await onRestore(data);close()}}catch(e){setMsg(e.message)}}}/></label><button className="secondary full" disabled={busy} onClick={refresh}>서버 백업 이력 새로고침</button>{msg&&<p role="alert">{msg}</p>}{busy&&<p>확인 중…</p>}{rows.map(row=><div className="card" key={row.id}><span>{new Date(row.created_at).toLocaleString('ko-KR')}</span><button className="secondary" disabled={busy} onClick={()=>restore(row)}>복원</button></div>)}{!busy&&!rows.length&&<p>백업 이력이 없거나 조회할 수 없어.</p>}</SimpleModal>
+}
 function Authentication(){
   const [session,setSession]=useState(null);
   const [loading,setLoading]=useState(true);
@@ -319,6 +339,9 @@ function Authentication(){
   const saving=React.useRef(Promise.resolve());
   const timer=React.useRef(null);
   const mounted=React.useRef(true);
+  const latest=React.useRef(null),pending=React.useRef(null),localQueue=React.useRef(Promise.resolve());
+  const [backupOpen,setBackupOpen]=useState(false),[revision,setRevision]=useState(0),[conflict,setConflict]=useState(false);
+  const writeDraft=(id,value)=>{const job=localQueue.current.catch(()=>{}).then(()=>draftDB(id,value));localQueue.current=job;return job};
    const serverBaseline=React.useRef(null),saveBlocked=React.useRef(false),accountId=React.useRef(null);
   useEffect(()=>{
     if(!configReady){setLoading(false);return}
@@ -330,41 +353,49 @@ function Authentication(){
   useEffect(()=>{
     if(!session?.user?.id){setRemote(null);accountId.current=null;serverBaseline.current=null;saveBlocked.current=false;return}
     let alive=true;
-    setRemote(null);accountId.current=session.user.id;serverBaseline.current=null;saveBlocked.current=false;
+    setRemote(null);latest.current=null;pending.current=null;setConflict(false);accountId.current=session.user.id;serverBaseline.current=null;saveBlocked.current=false;
     setMessage('');
     const controller=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),12000);
     supabase.from('spend_flow_data').select('payload').eq('user_id',session.user.id).abortSignal(controller.signal).maybeSingle()
-      .then(({data,error})=>{if(!alive)return;if(error){setMessage(controller.signal.aborted?'서버 응답이 지연되고 있어. 다시 불러오기를 눌러줘.':'데이터 불러오기 실패: '+error.message);return}serverBaseline.current=data?.payload??null;setMessage('');setRemote(data?.payload&&typeof data.payload==='object'?normalizeInsuranceData(data.payload):{...START})})
+      .then(async ({data,error})=>{if(!alive)return;const id=session.user.id;let local;try{local=await draftDB(id)}catch{}if(!alive)return;
+ if(error){if(local?.payload){latest.current=local.payload;pending.current=local.pending?local:null;serverBaseline.current=local.baseline??null;setRemote(normalizeInsuranceData(local.payload));setStatus('오프라인 · 기기 사본');return}setMessage('데이터 불러오기 실패: '+error.message);return}
+ const baseline=data?.payload??null;serverBaseline.current=baseline;setMessage('');
+ if(local?.pending&&!sameSnapshot(local.payload,baseline)){pending.current=local;latest.current=local.payload;if(!sameSnapshot(local.baseline,baseline)){saveBlocked.current=true;setConflict(true);setStatus('충돌 · 기기 기록 보존')}else setStatus('동기화 대기');setRemote(normalizeInsuranceData(local.payload));return}
+ const payload=baseline&&typeof baseline==='object'?normalizeInsuranceData(baseline):{...START};latest.current=payload;setRemote(payload);writeDraft(id,{payload,baseline,pending:false}).catch(()=>setStatus('기기 백업 오류'));
+ })
       .catch(error=>{if(alive)setMessage(controller.signal.aborted?'서버 응답이 지연되고 있어. 다시 불러오기를 눌러줘.':'데이터 불러오기 실패: '+error.message)})
       .finally(()=>clearTimeout(timeout));
     return ()=>{alive=false;clearTimeout(timeout);controller.abort()};
   },[session?.user?.id]);
-  const persist=React.useCallback((payload)=>{
-    if(!session?.user?.id||saveBlocked.current)return;
-    if(timer.current)clearTimeout(timer.current);
-    setStatus('저장 중…');
-    const userId=session.user.id;
-    timer.current=setTimeout(()=>{
-      const snapshot=JSON.parse(JSON.stringify(payload));
-      saving.current=saving.current.catch(()=>{}).then(async()=>{
-        if(accountId.current!==userId||saveBlocked.current)return;
-        const {data:row,error:readError}=await supabase.from('spend_flow_data').select('payload').eq('user_id',userId).maybeSingle();
-        if(readError)throw readError;
-        if(accountId.current!==userId||saveBlocked.current)return;
-        if(!sameSnapshot(row?.payload??null,serverBaseline.current)){
-         saveBlocked.current=true;
-         try{localStorage.setItem('spend-flow-conflict-backup-'+userId,JSON.stringify(snapshot))}catch{}
-         setStatus('다른 기기 수정 감지 · 저장 중단');
-         setMessage('다른 기기에서 소비 기록이 수정되어 덮어쓰지 않았어. 현재 기기 사본을 보관했어.');
-         return;
-        }
-        const {error}=await supabase.from('spend_flow_data').upsert({user_id:userId,payload:snapshot,updated_at:new Date().toISOString()},{onConflict:'user_id'});
-        if(error)throw error;
-        serverBaseline.current=snapshot;setStatus('저장됨 ✓');
-      }).catch(e=>{setStatus('저장 오류');setMessage('동기화 실패: '+e.message)});
-    },500);
+  const flush=React.useCallback(()=>{
+    const id=session?.user?.id;if(!id||saveBlocked.current)return Promise.resolve(false);
+    const job=saving.current.catch(()=>{}).then(async()=>{
+      const draft=pending.current;if(!draft||accountId.current!==id)return true;
+      const {data:row,error:readError}=await supabase.from('spend_flow_data').select('payload,updated_at').eq('user_id',id).maybeSingle();if(readError)throw readError;
+      if(accountId.current!==id)return false;
+      if(!sameSnapshot(row?.payload??null,serverBaseline.current)){
+        saveBlocked.current=true;setConflict(true);setStatus('충돌 · 기기 기록 보존');return false;
+      }
+      const record={user_id:id,payload:draft.payload,updated_at:new Date().toISOString()};
+      const result=row?await supabase.from('spend_flow_data').update(record).eq('user_id',id).eq('updated_at',row.updated_at).select('user_id').maybeSingle():await supabase.from('spend_flow_data').insert(record).select('user_id').single();
+      if(result.error)throw result.error;if(!result.data){saveBlocked.current=true;setConflict(true);setStatus('충돌 · 기기 기록 보존');return false}
+      serverBaseline.current=draft.payload;
+      if(pending.current===draft){pending.current=null;try{await writeDraft(id,{payload:draft.payload,baseline:draft.payload,pending:false});setStatus('저장됨 ✓ · 서버/기기')}catch{setStatus('서버 저장됨 · 기기 백업 오류')}}
+      else if(pending.current){pending.current.baseline=draft.payload;await writeDraft(id,pending.current)}
+      return true;
+    }).catch(()=>{setStatus('동기화 대기 · 다시 시도');return false});saving.current=job;return job;
   },[session?.user?.id]);
+  const persist=React.useCallback((payload)=>{
+    const id=session?.user?.id;if(!id)return;
+    latest.current=payload;
+    const draft={payload,baseline:serverBaseline.current,pending:true};pending.current=draft;
+    setStatus(saveBlocked.current?'충돌 · 기기 저장 중':'기기 저장 중…');
+    writeDraft(id,draft).then(()=>{if(pending.current===draft)setStatus(saveBlocked.current?'충돌 · 기기 기록 보존':'동기화 대기')}).catch(()=>setStatus('기기 백업 오류 · 서버 저장 시도'));
+    clearTimeout(timer.current);timer.current=setTimeout(flush,500);
+  },[session?.user?.id,flush]);
+  useEffect(()=>{if(!session?.user?.id||!remote)return;const retry=()=>{if(pending.current&&!saveBlocked.current)flush()};retry();window.addEventListener('online',retry);const t=setInterval(retry,15000);return()=>{window.removeEventListener('online',retry);clearInterval(t);clearTimeout(timer.current)}},[session?.user?.id,remote,flush]);
+  const restore=async data=>{if(saveBlocked.current)throw Error('충돌 기록을 먼저 파일로 내보낸 후 새로고침하고 복원해 줘.');const payload={...START,...normalizeInsuranceData(data)};persist(payload);setRemote(payload);setRevision(x=>x+1);await localQueue.current;await flush()};
   const submit=async(e)=>{
     e.preventDefault();setBusy(true);setMessage('');
     const action=mode==='signup'?supabase.auth.signUp({email:email.trim(),password}):supabase.auth.signInWithPassword({email:email.trim(),password});
@@ -377,7 +408,7 @@ function Authentication(){
   if(loading)return <div className="auth-scene"><div className="auth-panel">로그인 상태 확인 중…</div></div>;
   if(!session)return <div className="auth-scene"><div className="auth-panel"><div className="auth-logo">♡</div><h1>Spend Flow</h1><p>기록은 간단하게, 소비는 나답게.</p><div className="auth-tabs"><button className={mode==='login'?'selected':''} onClick={()=>setMode('login')}>로그인</button><button className={mode==='signup'?'selected':''} onClick={()=>setMode('signup')}>회원가입</button></div><form onSubmit={submit}><label className="field">이메일<input type="email" autoComplete="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="example@email.com"/></label><label className="field">비밀번호<input type="password" minLength={6} required autoComplete={mode==='signup'?'new-password':'current-password'} value={password} onChange={e=>setPassword(e.target.value)} placeholder="6자 이상"/></label><button className="primary full" disabled={busy}>{busy?'처리 중…':mode==='signup'?'회원가입':'로그인'}</button></form>{message&&<p className="auth-message" role="status">{message}</p>}<p className="muted small">로그인한 사용자만 본인 데이터를 볼 수 있어.</p></div></div>;
   if(!remote)return <div className="auth-scene"><div className="auth-panel"><h1>Spend Flow</h1><p>{message||'내 소비 기록을 불러오는 중…'}</p>{message&&<button className="secondary full" onClick={()=>location.reload()}>다시 불러오기</button>}</div></div>;
-  return <><App key={session.user.id} initialStore={remote} onPersist={persist} onLogout={async()=>{if(timer.current)clearTimeout(timer.current);await saving.current;await supabase.auth.signOut()}} accountEmail={session.user.email}/><div className="sync-status" aria-live="polite">{status||'연결됨'}</div></>;
+  return <><App key={session.user.id+':'+revision} initialStore={remote} onPersist={persist} onLogout={async()=>{clearTimeout(timer.current);await localQueue.current.catch(()=>{});if(pending.current){await flush();if(pending.current){alert('동기화되지 않은 기록이 있어. 전체 백업 파일을 먼저 내보내 줘.');return}}await supabase.auth.signOut()}} accountEmail={session.user.email}/><div className="sync-status" aria-live="polite"><button type="button" onClick={()=>setBackupOpen(true)} style={{border:0,background:'transparent',color:'inherit',font:'inherit',padding:'4px'}}>백업 · {status||'연결됨'}</button></div>{conflict&&<div role="alert" style={{position:'fixed',top:0,left:0,right:0,zIndex:9999,background:'#fff3cd',padding:12,color:'#482d15'}}>다른 기기 변경 감지. 자동 덮어쓰기 중단. <button onClick={()=>downloadSpend(latest.current)}>기기 기록 내보내기</button><button onClick={async()=>{if(!window.confirm('기기 기록 파일을 저장했어? 서버 버전을 불러오면 기기 대기 기록이 교체돼.'))return;try{await writeDraft(session.user.id,{payload:latest.current,baseline:serverBaseline.current,pending:false});location.reload()}catch(e){alert(e.message)}}}>서버 버전 불러오기</button></div>}{backupOpen&&<BackupPanel userId={session.user.id} current={latest.current||remote} status={status} onRestore={restore} close={()=>setBackupOpen(false)}/>}</>;
 }
 createRoot(document.getElementById('root')).render(<Authentication/>);
 
